@@ -1,50 +1,36 @@
 import { defineConfig, devices } from '@playwright/test';
+import { existsSync } from 'node:fs';
 
-/**
- * Read environment variables from file.
- * https://github.com/motdotla/dotenv
- */
-// import dotenv from 'dotenv';
-// import path from 'path';
-// dotenv.config({ path: path.resolve(__dirname, '.env') });
+const localPython = process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python';
+const python = existsSync(localPython) ? localPython : 'python';
 
-/**
- * See https://playwright.dev/docs/test-configuration.
- */
+process.env.E2E_ADMIN_PASSWORD ??= 'e2e-admin-local-only';
+process.env.E2E_MEDIA_PASSWORD ??= 'e2e-media-local-only';
+process.env.E2E_PROFILE_PASSWORD ??= 'e2e-profile-local-only';
+
 export default defineConfig({
   testDir: './tests/e2e',
   timeout: 30000,
-  /* Run tests in files in parallel */
-  fullyParallel: false,
-  /* Fail the build on CI if you accidentally left test.only in the source code. */
   forbidOnly: !!process.env.CI,
-  /* Retry on CI only */
-  retries: process.env.CI ? 2 : 0,
-  /* Opt out of parallel tests on CI. */
   workers: 1,
-  /* Reporter to use. See https://playwright.dev/docs/test-reporters */
-  reporter: 'list',
-  /* Shared settings for all the projects below. See https://playwright.dev/docs/api/class-testoptions. */
+  reporter: [['list'], ['html', { open: 'never' }]],
   use: {
-    /* Base URL to use in actions like `await page.goto('')`. */
-    baseURL: 'http://localhost:5173',
-
-    /* Collect trace when retrying the failed test. See https://playwright.dev/docs/trace-viewer */
-    trace: 'on', screenshot: 'on',
+    baseURL: 'http://127.0.0.1:5199',
+    trace: 'retain-on-failure',
+    screenshot: 'only-on-failure',
   },
-
-  /* Configure projects for major browsers */
   projects: [
+    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+  ],
+  webServer: [
     {
-      name: 'chromium',
-      use: { ...devices['Desktop Chrome'] },
+      command: `"${python}" tests/e2e/server.py`,
+      url: 'http://127.0.0.1:8199/api/',
+    },
+    {
+      command: 'npm --prefix frontend run dev -- --host 127.0.0.1 --port 5199 --strictPort',
+      url: 'http://127.0.0.1:5199/',
+      env: { API_PROXY_TARGET: 'http://127.0.0.1:8199', VITE_API_URL: '/api' },
     },
   ],
-
-  /* Run your local dev server before starting the tests */
-  webServer: {
-    command: 'cd frontend && npm run dev',
-    url: 'http://localhost:5173',
-    reuseExistingServer: !process.env.CI,
-  },
 });

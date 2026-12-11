@@ -90,7 +90,7 @@ class UserViewSet(viewsets.ModelViewSet):
     def check_permissions(self, request):
         super().check_permissions(request)
         is_admin = request.user.role == 'MAIN_ADMIN' or request.user.is_staff or request.user.is_superuser
-        if self.action == 'me':
+        if self.action in {'me', 'change_password'}:
             return
         if not is_admin:
             raise PermissionDenied("Только администратор может просматривать и управлять учетными записями.")
@@ -445,18 +445,20 @@ class EventViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def take_task(self, request, pk=None):
-        if request.user.role != 'MEDIA':
-            return Response({'error': 'Только исполнители (СМИ) могут брать задачи'}, status=403)
+        role = request.user.role
+        if role not in {'MEDIA', 'MAIN_ADMIN'}:
+            return Response({'error': 'Только исполнители и администраторы могут записываться'}, status=403)
         with transaction.atomic():
             try: event = Event.objects.select_for_update().get(pk=pk)
             except Event.DoesNotExist: return Response({'error': 'Не найдено'}, status=404)
 
-            if ENABLE_SKILL_LEVELS and event.required_skill != 'ANY' and request.user.skill_level not in [event.required_skill, 'PRO']:
+            if role == 'MEDIA' and ENABLE_SKILL_LEVELS and event.required_skill != 'ANY' and request.user.skill_level not in [event.required_skill, 'PRO']:
                 return Response({'error': 'Нужен VIP доступ'}, status=403)
 
             max_p = event.max_participants if ENABLE_MULTIPLE_PHOTOGRAPHERS else 1
             if request.user in event.media_participants.all(): return Response({'error': 'Уже взято'}, status=400)
-            if event.media_participants.count() >= max_p or event.status != 'OPEN': return Response({'error': 'Места заняты'}, status=400)
+            if event.media_participants.count() >= max_p or event.status not in {'OPEN', 'IN_PROGRESS'}:
+                return Response({'error': 'Места заняты'}, status=400)
 
             # Check equipment availability on this date!
             equipments = []

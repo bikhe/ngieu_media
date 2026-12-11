@@ -292,6 +292,28 @@ class ProfileAndPasswordTests(TestCase):
         self.user.refresh_from_db()
         self.assertTrue(self.user.check_password(NEW_PASSWORD))
 
+    def test_cookie_password_change_requires_csrf_and_only_changes_current_user(self):
+        client = APIClient(enforce_csrf_checks=True)
+        other_user = User.objects.create_user(username='other_profiler', password=PASSWORD)
+        login = client.post('/api/token/', {'username': self.user.username, 'password': PASSWORD})
+        self.assertEqual(login.status_code, status.HTTP_200_OK)
+        payload = {'old_password': PASSWORD, 'new_password': NEW_PASSWORD, 'user_id': other_user.pk}
+
+        rejected = client.post('/api/users/change_password/', payload)
+        self.assertEqual(rejected.status_code, status.HTTP_403_FORBIDDEN)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(PASSWORD))
+
+        accepted = client.post(
+            '/api/users/change_password/', payload, HTTP_X_CSRFTOKEN=client.cookies['csrftoken'].value,
+        )
+        self.assertEqual(accepted.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        other_user.refresh_from_db()
+        self.assertTrue(self.user.check_password(NEW_PASSWORD))
+        self.assertTrue(other_user.check_password(PASSWORD))
+        self.assertEqual(client.get('/api/users/').status_code, status.HTTP_403_FORBIDDEN)
+
     def test_change_password_missing_new(self):
         self.client.force_authenticate(user=self.user)
         response = self.client.post('/api/users/change_password/', {'old_password': PASSWORD})

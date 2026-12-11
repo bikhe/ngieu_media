@@ -34,10 +34,37 @@ class EventActionsTests(TestCase):
         )
         self.camera = Equipment.objects.create(name='Camera X', total_quantity=1)
 
-    def test_non_media_cannot_take_task(self):
+    def test_organizer_cannot_take_task(self):
         self.client.force_authenticate(user=self.org)
         response = self.client.post(f'/api/events/{self.event.id}/take_task/')
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_admin_can_join_an_event_with_a_required_skill(self):
+        self.event.required_skill = 'PRO'
+        self.event.save(update_fields=['required_skill'])
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.post(f'/api/events/{self.event.id}/take_task/')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(self.event.media_participants.filter(pk=self.admin.pk).exists())
+
+    def test_in_progress_event_accepts_participants_until_full(self):
+        self.event.status = 'IN_PROGRESS'
+        self.event.save(update_fields=['status'])
+        self.event.media_participants.add(self.admin)
+        self.client.force_authenticate(user=self.media1)
+        self.assertEqual(
+            self.client.post(f'/api/events/{self.event.id}/take_task/').status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.client.force_authenticate(user=self.media2)
+        self.assertEqual(
+            self.client.post(f'/api/events/{self.event.id}/take_task/').status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(self.event.media_participants.count(), 2)
 
     def test_take_task_success_and_status_transition(self):
         event = Event.objects.create(
@@ -375,7 +402,7 @@ class ExportCsvTests(TestCase):
         self.client.force_authenticate(user=self.admin)
         response = self.client.get('/api/events/export_csv/')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response['Content-Type'], 'text/csv')
+        self.assertEqual(response['Content-Type'], 'text/csv; charset=utf-8')
         rows = self._rows(response)
         header, data = rows[0], rows[1]
         self.assertEqual(header[0], 'Название съёмки')
@@ -412,13 +439,23 @@ class UpdatesFeedTests(TestCase):
         self.assertIn('last_id', response.data)
 
     def test_poll_since_id_returns_new_logs(self):
-        marker = UpdateLog.objects.create(entity_type='event', entity_id=1, action='create')
+        hidden = Event.objects.create(
+            title='Pending shoot', date=timezone.now().date(),
+            responsible_person=self.user, status='PENDING',
+        )
+        since_id = UpdateLog.objects.latest('id').id
+        visible = Event.objects.create(
+            title='Open shoot', date=timezone.now().date(),
+            responsible_person=self.user, status='OPEN',
+        )
+        UpdateLog.objects.create(entity_type='event', entity_id=hidden.id, action='update')
         self.client.force_authenticate(user=self.user)
-        response = self.client.get('/api/updates/', {'since_id': marker.id - 1})
+        response = self.client.get('/api/updates/', {'since_id': since_id})
         logs = response.data['logs']
         self.assertEqual(len(logs), 1)
         self.assertEqual(logs[0]['entity_type'], 'event')
-        self.assertEqual(response.data['last_id'], marker.id)
+        self.assertEqual(logs[0]['entity_id'], visible.id)
+        self.assertEqual(response.data['last_id'], logs[0]['id'])
 
     def test_ticket_flow(self):
         self.client.force_authenticate(user=self.user)

@@ -213,8 +213,22 @@ npm run lint
 npm run build
 ```
 
-Интеграционные тесты Playwright запускаются командой `npm run test:e2e` и требуют
-запущенных сервисов и переменных `E2E_ADMIN_PASSWORD` и `E2E_MEDIA_PASSWORD`.
+Установите пакеты из `backend/api/requirements.txt` в активное Python-окружение
+или в `.venv` в корне репозитория. Тесты Django запускаются из `backend/api`
+командой `python manage.py test --settings=core.test_settings`.
+
+Для браузерных тестов выполните из корня:
+
+```bash
+npm ci
+npx playwright install chromium
+npm run test:e2e
+```
+
+Playwright запускает Django на порту 8199 и Vite на порту 5199. Для каждого
+прогона создаются отдельная база SQLite и тестовые аккаунты. Отчёт сохраняется
+в `playwright-report/`. GitHub Actions запускает тесты Django, линтер, сборку
+фронтенда и браузерные тесты на каждый pull request.
 
 ---
 
