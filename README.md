@@ -39,11 +39,9 @@ graph TD
     Celery -->|Запись результатов| DB
     Celery -.->|Отправка уведомлений| TG[Telegram API]
     
-    UpdateBroker -.->|Подписка на обновления| Redis
-    UpdateBroker -.->|HTTP Polling Fallback| Backend
+    UpdateBroker -.->|Обновления по правам пользователя| Backend
     
-    Bot[Telegram Bot <br> Aiogram] -->|Чтение/Запись| DB
-    Bot -.->|Уведомления и Команды| TG
+    Bot[Telegram Bot <br> Aiogram] -.->|Открытие приложения| TG
 ```
 
 ---
@@ -57,8 +55,8 @@ graph TD
 *   **Статусная модель заявок:** Заявки проходят через жизненный цикл: Ожидание (PENDING) -> Открыто (OPEN) -> В работе (IN_PROGRESS) -> На проверке / Выполнено (COMPLETED).
 *   **Интегрированный склад оборудования:** При назначении исполнителя на съемку за ним автоматически или вручную закрепляется необходимый комплект техники.
 *   **Event-чаты с Live Updates:** Каждая заявка снабжена локальным изолированным чатом для обсуждения технических деталей. Все новые сообщения доставляются в реальном времени через Server-Sent Events (SSE).
-*   **Фоновые задачи:** Тяжелые операции (например, экспорт отчетов, массовые рассылки) вынесены в асинхронные задачи с использованием Celery.
-*   **Telegram-бот:** Автоматически оповещает организаторов и исполнителей о статусах заявок. Написан на базе асинхронного фреймворка `aiogram`.
+*   **Фоновые задачи:** Celery выполняет отправку уведомлений и плановую очистку технических данных.
+*   **Telegram-бот:** При включённой интеграции отправляет нейтральное уведомление без содержимого заявки или чата.
 *   **Динамические Feature Toggles:** Гибкое отключение/подключение модулей системы без пересборки.
 
 ---
@@ -82,7 +80,7 @@ graph TD
 
 ### Инфраструктура и Хранение данных
 *   **PostgreSQL 15 (PostGIS)** — основное реляционное хранилище.
-*   **Redis 7** — брокер сообщений для Celery, кэш и Pub/Sub для Update Broker.
+*   **Redis 7** — брокер сообщений для Celery, кэш и публикация технических событий.
 *   **Nginx** — веб-сервер и обратный прокси.
 *   **Docker & Docker Compose** — контейнеризация всех компонентов.
 
@@ -108,19 +106,19 @@ graph TD
 
 ### Шаг 1. Переменные окружения (`.env`)
 
-Создайте файлы конфигурации на основе примеров. Для быстрого запуска в режиме разработки файлы `.env` уже преднастроены со стандартными значениями:
+Скопируйте `backend/api/.env.example` в `backend/api/.env`. Сгенерируйте собственные `SECRET_KEY` и `DB_PASSWORD`.
 
-*   В папке `backend/api/` проверьте файл `.env` (если планируете использовать Telegram-уведомления, укажите ваш `TELEGRAM_BOT_TOKEN`).
+*   Для локального HTTP укажите `JWT_COOKIE_SECURE=False`, `COOKIE_DOMAIN=none` и `CORS_ALLOWED_ORIGINS=http://localhost:5173`. Telegram по умолчанию выключен.
 *   В папке `frontend/` проверьте файл `.env` (по умолчанию `VITE_API_URL=http://localhost:8000/api`).
 
 ### Шаг 2. Запуск контейнеров
 
 В корневой директории проекта выполните команду сборки и запуска:
 ```bash
-docker compose up -d --build
+docker compose --env-file backend/api/.env up -d --build
 ```
 
-Будут запущены следующие сервисы: `db` (Postgres), `redis`, `backend`, `frontend`, `update-broker`, `bot`, и `celery_worker`.
+Будут запущены следующие сервисы: `db` (Postgres), `redis`, `backend`, `frontend`, `update-broker` и `celery_worker`. Бот вынесен в дополнительный профиль `telegram`.
 
 ### Запуск без Docker
 
@@ -144,7 +142,7 @@ docker compose up -d --build
 
 Миграции базы данных применяются автоматически при старте основного контейнера `backend`. Чтобы войти в панель управления, создайте суперпользователя:
 ```bash
-docker compose exec backend python manage.py createsuperuser
+docker compose --env-file backend/api/.env exec backend python manage.py createsuperuser
 ```
 Введите имя пользователя, email и пароль.
 
@@ -168,18 +166,34 @@ docker compose exec backend python manage.py createsuperuser
 2.  **Генерация SSL-сертификатов:**
     Установите `certbot` на сервере и получите сертификаты. Nginx ожидает пути `/etc/letsencrypt/live/...`.
 3.  **Переменные окружения для Production:**
-    Отредактируйте `.env` файлы. В `backend/api/.env.prod` переведите `DEBUG=False`, укажите надежный `SECRET_KEY`, а также боевые реквизиты PostgreSQL.
+    В `backend/api/.env` задайте `DEBUG=False`, `JWT_COOKIE_SECURE=True`, уникальный `SECRET_KEY` и реквизиты PostgreSQL. Добавьте API-домен и внутреннее имя `backend` в `ALLOWED_HOSTS`. Согласуйте с доменами Nginx значения `VITE_API_URL`, `CORS_ALLOWED_ORIGINS`, `CSRF_TRUSTED_ORIGINS` и `COOKIE_DOMAIN` (только для CSRF). Заполните публичные сведения о данных согласно разделу ниже.
 4.  **Запуск production-окружения:**
     ```bash
-    docker compose -f docker-compose.prod.yml up -d --build
+    docker compose --env-file backend/api/.env -f docker-compose.prod.yml up -d --build
     ```
 5.  **Сбор статики Django:**
     Выполните сборку статических файлов бэкенда для их корректной раздачи через Nginx:
     ```bash
-    docker compose -f docker-compose.prod.yml exec backend python manage.py collectstatic --noinput
+    docker compose --env-file backend/api/.env -f docker-compose.prod.yml exec backend python manage.py collectstatic --noinput
     ```
 
-Детальную информацию о деплое можно найти в файле [deploy.md](deploy.md).
+### Персональные данные и переход на новую версию
+
+[Аудит и вопросы для оператора](PRIVACY_AUDIT.md). Адрес `/privacy` доступен без авторизации. Публичные значения `PRIVACY_OPERATOR`, `PRIVACY_CONTACT` и `PRIVACY_POLICY_URL` (HTTPS) возвращает `/api/public-config/`. Заполните их данными оператора и ссылкой на утверждённую политику. До этого страница содержит только описание работы сервиса и предупреждение.
+
+- Обновляйте клиент, API, брокер, Celery и Nginx согласованно. Требуется повторный вход. Ранее выпущенные JWT без серверного сеанса больше не принимаются. Срок access-токена составляет 15 минут, серверный сеанс действует до 30 дней. Выход отзывает текущий сеанс, смена пароля делает предыдущие сеансы недействительными.
+- До отключения входа через Telegram обеспечьте пользователям рабочие пароли. В существующих окружениях явно задайте `ENABLE_TELEGRAM_BOT=False`, уберите токен, остановите старый бот и проверьте старую очередь перед запуском обработчиков. При необходимости остановите прежний контейнер командой `docker compose --env-file backend/api/.env -f docker-compose.prod.yml --profile telegram stop bot`. Один профиль Compose управляет только процессом бота. Для разрешённой интеграции нужны флаг, токен, HTTPS-адрес WebApp и запуск Compose с `--profile telegram`.
+- Поток обновлений использует краткоживущую HttpOnly-cookie `stream_ticket`. Nginx передаёт брокеру только эту cookie, брокер передаёт её значение Django в заголовке `X-Stream-Ticket`. Не включайте cookie и заголовки авторизации в логи. Не копируйте приватные материалы в каталог статики. Nginx закрывает прямую выдачу `/media/`.
+- Аудит API пишет JSON в stderr без тел, URL-параметров и содержимого сообщений. Опрос ленты и OPTIONS пропускаются. Ограничьте доступ к журналам и настройте их защищённое хранение и ротацию отдельно от базы приложения.
+- Отдельный Celery Beat в production ежечасно очищает истёкшие сеансы. Для удаления старых уведомлений из UpdateLog задайте утверждённый срок в днях через `UPDATE_LOG_RETENTION_DAYS`. При значении 0 удаление по возрасту выключено. Эта настройка не распространяется на сами сообщения, заявки, журналы аудита и резервные копии.
+
+Предварительный подсчёт старых записей с лишними полями не меняет БД.
+
+```bash
+docker compose --env-file backend/api/.env -f docker-compose.prod.yml exec backend python manage.py minimize_updates
+```
+
+После проверки требований к сохранению доказательств и истории добавьте `--apply` для необратимого удаления лишних полей уведомлений. Исходные сообщения и события остаются в своих таблицах.
 
 ---
 

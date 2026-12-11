@@ -1,5 +1,5 @@
-import { useEffect, useState, useCallback } from 'react';
-import { Box, Container, Typography, Card, Button, Avatar, IconButton, Chip, Tabs, Tab, CircularProgress, Dialog, DialogTitle, DialogContent, DialogActions, TextField, Stack, Paper, MenuItem, Select, FormControl, InputLabel, OutlinedInput, Divider, Pagination, ToggleButton, ToggleButtonGroup, Accordion, AccordionSummary, AccordionDetails, Tooltip } from '@mui/material';
+import { useEffect, useState, useCallback, useRef } from 'react';
+import { Checkbox, FormControlLabel, Link, Box, Container, Typography, Card, Button, Avatar, IconButton, Chip, Tabs, Tab, CircularProgress, Dialog, DialogTitle, DialogContent, DialogActions, TextField, Stack, Paper, MenuItem, Select, FormControl, InputLabel, OutlinedInput, Divider, Pagination, ToggleButton, ToggleButtonGroup, Accordion, AccordionSummary, AccordionDetails, Tooltip } from '@mui/material';
 import { useNavigate } from 'react-router-dom';
 import { format, parseISO } from 'date-fns';
 import toast, { Toaster } from 'react-hot-toast';
@@ -96,11 +96,12 @@ const Dashboard = () => {
 
 
   const [chatModal, setChatModal] = useState({ open: false, eventId: null as number | null });
+  const activeChat = useRef<number | null>(null);
   const [chatMessages, setChatMessages] = useState<Comment[]>([]);
   const [newComment, setNewComment] = useState('');
 
   const [profileModal, setProfileModal] = useState(false);
-  const [profileForm, setProfileForm] = useState({ first_name: '', last_name: '', telegram_id: '' });
+  const [profileForm, setProfileForm] = useState({ first_name: '', last_name: '', unlink_telegram: false });
   const [changePassOpen, setChangePassOpen] = useState(false);
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -119,7 +120,10 @@ const Dashboard = () => {
         api.get('equipment/'),
         api.get('locations/'),
         api.get('event-roles/'),
-        api.get('users/', { params: { role: 'MEDIA' } })
+        api.get('users/', { params: { role: 'MEDIA' } }).catch(error => {
+          if (axios.isAxiosError(error) && error.response?.status === 403) return { data: [] };
+          throw error;
+        })
       ]);
       const eData = e.data as Paginated<DashEvent> | DashEvent[];
       if ('results' in eData) {
@@ -140,13 +144,27 @@ const Dashboard = () => {
       const mUsersData = m_users.data as Paginated<AppUser> | AppUser[];
       setMediaUsers('results' in mUsersData ? mUsersData.results : mUsersData);
 
-      setProfileForm({ first_name: me.first_name || '', last_name: me.last_name || '', telegram_id: me.telegram_id || '' });
+      setProfileForm({ first_name: me.first_name || '', last_name: me.last_name || '', unlink_telegram: false });
     } catch { navigate('/login'); } finally { setLoading(false); }
   }, [navigate, page, tab, viewMode]);
 
   const loadChat = async (id: number): Promise<void> => {
-    const res = await api.get<Comment[]>(`events/${id}/comments/`);
-    setChatMessages(res.data);
+    try {
+      const res = await api.get<Comment[]>(`events/${id}/comments/`);
+      if (activeChat.current === id) setChatMessages(res.data);
+    } catch {
+      if (activeChat.current !== id) return;
+      setChatMessages([]);
+      toast.error('Обсуждение недоступно');
+    }
+  };
+
+  const openChat = (id: number) => {
+    activeChat.current = id;
+    setChatMessages([]);
+    setNewComment('');
+    setChatModal({ open: true, eventId: id });
+    void loadChat(id);
   };
 
   useUpdatesBroker(['event', 'equipment', 'loan'], () => {
@@ -400,7 +418,7 @@ const Dashboard = () => {
                         </Typography>
                       )}
 
-                      <Chip label={`👥 ${event.media_participants?.length || 0} / ${event.max_participants}`} size="small" variant="outlined" sx={{ height: 24, fontSize: '0.7rem', mb: 1.5 }} />
+                      <Chip label={`👥 ${event.participants_count ?? event.media_participants?.length ?? 0} / ${event.max_participants}`} size="small" variant="outlined" sx={{ height: 24, fontSize: '0.7rem', mb: 1.5 }} />
 
                       
                       <Box sx={{ display: 'flex', gap: 0.5, mb: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -424,7 +442,7 @@ const Dashboard = () => {
                             </Tooltip>
                           );
                         })}
-                        {(isAdmin || user?.role === 'ORGANIZER') && (event.media_participants?.length || 0) < (event.max_participants ?? 1) && (
+                        {(isAdmin || (user?.role === 'ORGANIZER' && event.responsible_person?.id === user.id)) && mediaUsers.length > 0 && (event.participants_count ?? event.media_participants?.length ?? 0) < (event.max_participants ?? 1) && (
                           <Chip 
                             label="+ СМИ" 
                             size="small" 
@@ -491,7 +509,9 @@ const Dashboard = () => {
                                 </IconButton>
                               </Tooltip>
                             )}
-                            <IconButton size="small" onClick={() => {setChatModal({open: true, eventId: event.id}); loadChat(event.id);}} sx={{ p: 0.5 }}><ChatIcon fontSize="small" /></IconButton>
+                            {event.responsible_person && user?.features?.event_chat && (
+                            <IconButton size="small" onClick={() => openChat(event.id)} sx={{ p: 0.5 }}><ChatIcon fontSize="small" /></IconButton>
+                          )}
                           </Stack>
                         </Box>
 
@@ -502,7 +522,7 @@ const Dashboard = () => {
                           </Stack>
                         )}
 
-                        {isAdmin && (event.status === 'OPEN' || event.status === 'IN_PROGRESS') && !event.media_participants?.some((p) => p.id === user?.id) && (event.media_participants?.length || 0) < (event.max_participants ?? 1) && (
+                        {isAdmin && (event.status === 'OPEN' || event.status === 'IN_PROGRESS') && !event.media_participants?.some((p) => p.id === user?.id) && (event.participants_count ?? event.media_participants?.length ?? 0) < (event.max_participants ?? 1) && (
                           <Button
                             size="small"
                             variant="contained"
@@ -590,7 +610,7 @@ const Dashboard = () => {
                       </Typography>
                     )}
 
-                    <Chip label={`👥 ${event.media_participants?.length || 0} / ${event.max_participants}`} size="small" variant="outlined" sx={{ height: 24, fontSize: '0.7rem', mb: 1.5 }} />
+                    <Chip label={`👥 ${event.participants_count ?? event.media_participants?.length ?? 0} / ${event.max_participants}`} size="small" variant="outlined" sx={{ height: 24, fontSize: '0.7rem', mb: 1.5 }} />
 
                     
                       <Box sx={{ display: 'flex', gap: 0.5, mb: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -614,7 +634,7 @@ const Dashboard = () => {
                             </Tooltip>
                           );
                         })}
-                        {(isAdmin || user?.role === 'ORGANIZER') && (event.media_participants?.length || 0) < (event.max_participants ?? 1) && (
+                        {(isAdmin || (user?.role === 'ORGANIZER' && event.responsible_person?.id === user.id)) && mediaUsers.length > 0 && (event.participants_count ?? event.media_participants?.length ?? 0) < (event.max_participants ?? 1) && (
                           <Chip 
                             label="+ СМИ" 
                             size="small" 
@@ -681,11 +701,13 @@ const Dashboard = () => {
                               </IconButton>
                             </Tooltip>
                           )}
-                          <IconButton size="small" onClick={() => {setChatModal({open: true, eventId: event.id}); loadChat(event.id);}} sx={{ p: 0.5 }}><ChatIcon fontSize="small" /></IconButton>
+                          {event.responsible_person && user?.features?.event_chat && (
+                            <IconButton size="small" onClick={() => openChat(event.id)} sx={{ p: 0.5 }}><ChatIcon fontSize="small" /></IconButton>
+                          )}
                         </Stack>
                       </Box>
 
-                      {isAdmin && (event.status === 'OPEN' || event.status === 'IN_PROGRESS') && !event.media_participants?.some((p) => p.id === user?.id) && (event.media_participants?.length || 0) < (event.max_participants ?? 1) && (
+                      {isAdmin && (event.status === 'OPEN' || event.status === 'IN_PROGRESS') && !event.media_participants?.some((p) => p.id === user?.id) && (event.participants_count ?? event.media_participants?.length ?? 0) < (event.max_participants ?? 1) && (
                         <Button
                           size="small"
                           variant="contained"
@@ -823,7 +845,7 @@ const Dashboard = () => {
       </Dialog>
 
       {/* ОСТАЛЬНЫЕ МОДАЛКИ (ЧАТ И ПРОФИЛЬ) БЕЗ ИЗМЕНЕНИЙ */}
-      <Dialog open={chatModal.open} onClose={() => setChatModal({open: false, eventId: null})} fullWidth maxWidth="sm" sx={{ '& .MuiDialog-paper': { borderRadius: '24px' } }}>
+      <Dialog open={chatModal.open} onClose={() => { activeChat.current = null; setChatModal({open: false, eventId: null}); }} fullWidth maxWidth="sm" sx={{ '& .MuiDialog-paper': { borderRadius: '24px' } }}>
         <DialogTitle sx={{ fontWeight: 900 }}>Чат мероприятия</DialogTitle>
         <DialogContent dividers>
           <Box sx={{ height: 350, overflowY: 'auto', p: 1, display: 'flex', flexDirection: 'column', gap: 1.5 }}>
@@ -850,8 +872,14 @@ const Dashboard = () => {
           <Stack spacing={2} sx={{ mt: 1 }}>
             <TextField fullWidth label="Имя" value={profileForm.first_name} onChange={e => setProfileForm({...profileForm, first_name: e.target.value})} />
             <TextField fullWidth label="Фамилия" value={profileForm.last_name} onChange={e => setProfileForm({...profileForm, last_name: e.target.value})} />
-            <TextField fullWidth label="Telegram ID" value={profileForm.telegram_id} onChange={e => setProfileForm({...profileForm, telegram_id: e.target.value})} helperText="Для получения уведомлений ботом" />
-            
+            {user?.telegram_id && (
+              <FormControlLabel
+                control={<Checkbox checked={profileForm.unlink_telegram} onChange={e => setProfileForm({...profileForm, unlink_telegram: e.target.checked})} />}
+                label="Отвязать Telegram при сохранении. Для следующего входа понадобится пароль."
+              />
+            )}
+            <Link href="/privacy" target="_blank" rel="noopener noreferrer">Обработка персональных данных</Link>
+
             <Button
               variant="text"
               onClick={() => setChangePassOpen(!changePassOpen)}

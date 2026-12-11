@@ -15,9 +15,9 @@ export interface UpdateLog {
  * Builds the SSE stream URL for the update broker.
  * The stream endpoint lives on the broker (port 8001) in local development.
  */
-const buildStreamUrl = (sinceId: number, ticket: string): string => {
+const buildStreamUrl = (sinceId: number): string => {
   const baseURL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api';
-  const query = `since_id=${sinceId}&ticket=${encodeURIComponent(ticket)}`;
+  const query = `since_id=${sinceId}`;
 
   // In local development, the backend API is on 8000 but the broker is on 8001.
   if (baseURL.includes('localhost:8000')) {
@@ -60,12 +60,11 @@ export const useUpdatesBroker = (entityTypes: string[], onUpdate: (log: UpdateLo
     const connect = async () => {
       if (!active || sseRef.current) return;
       try {
-        // Exchange the regular JWT (via axios auth header) for a short-lived
-        // ticket, so no long-lived credential ends up in the stream URL.
-        const { data: ticketData } = await api.post<{ ticket: string; expires_in?: number }>('updates/');
-        if (!active || !ticketData.ticket) return;
+        // The API sets a short-lived HttpOnly cookie. Never put the ticket in a URL.
+        const { data: ticketData } = await api.post<{ expires_in: number }>('updates/');
+        if (!active) return;
 
-        const sse = new EventSource(buildStreamUrl(lastIdRef.current, ticketData.ticket));
+        const sse = new EventSource(buildStreamUrl(lastIdRef.current), { withCredentials: true });
         sseRef.current = sse;
         const refreshIn = Math.max(1000, ((ticketData.expires_in ?? 30) - 5) * 1000);
         refreshTimer = setTimeout(() => {

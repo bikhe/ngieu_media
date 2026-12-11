@@ -39,11 +39,12 @@ async def event_generator(request: Request, since_id: int, ticket: str = None):
                 # global Redis channel. The API filters logs for this user.
                 resp = await client.get(
                     f"{BACKEND_URL}/api/updates/",
-                    params={"since_id": since_id, "ticket": ticket},
+                    params={"since_id": since_id},
+                    headers={"X-Stream-Ticket": ticket},
                     timeout=10,
                 )
                 if resp.status_code in (401, 403):
-                    raise HTTPException(status_code=401, detail="Invalid or expired SSE ticket")
+                    return
                 resp.raise_for_status()
                 data = resp.json()
                 logs = data.get("logs", [])
@@ -60,19 +61,21 @@ async def event_generator(request: Request, since_id: int, ticket: str = None):
                     last_ping = now
 
                 await asyncio.sleep(1)
-    except httpx.HTTPError as e:
-        print(f"Error fetching updates: {e}")
+    except httpx.HTTPError:
+        print('Update service unavailable')
 
 
 @app.get("/stream")
-async def sse_stream(request: Request, since_id: int = 0, ticket: str = None):
+async def sse_stream(request: Request, since_id: int = 0):
+    ticket = request.cookies.get('stream_ticket')
     if not ticket:
         raise HTTPException(status_code=401, detail="SSE ticket is required")
     try:
         async with httpx.AsyncClient() as client:
             response = await client.get(
                 f"{BACKEND_URL}/api/updates/",
-                params={"since_id": since_id, "ticket": ticket},
+                params={"since_id": since_id},
+                headers={"X-Stream-Ticket": ticket},
                 timeout=10,
             )
         if response.status_code in (401, 403):
@@ -80,4 +83,4 @@ async def sse_stream(request: Request, since_id: int = 0, ticket: str = None):
         response.raise_for_status()
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=503, detail="Update service unavailable") from exc
-    return EventSourceResponse(event_generator(request, since_id, ticket), ping=0)
+    return EventSourceResponse(event_generator(request, since_id, ticket), ping=KEEPALIVE_INTERVAL)

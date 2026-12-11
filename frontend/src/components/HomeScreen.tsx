@@ -319,7 +319,7 @@ export const HomeScreen: React.FC = () => {
   );
 
   const openEvents = events.filter(
-    (e) => (e.status === 'OPEN' || (e.status === 'IN_PROGRESS' && (e.media_participants?.length || 0) < (e.max_participants ?? 1))) && !myEvents.some((m) => m.id === e.id)
+    (e) => (e.status === 'OPEN' || (e.status === 'IN_PROGRESS' && (e.participants_count ?? e.media_participants?.length ?? 0) < (e.max_participants ?? 1))) && !myEvents.some((m) => m.id === e.id)
   );
 
   const isAdmin = me.role === 'MAIN_ADMIN' || me.role === 'ORGANIZER' || me.is_staff || me.is_superuser;
@@ -736,7 +736,7 @@ export const HomeScreen: React.FC = () => {
         />
       )}
 
-      {chatOpen && selectedChatEventId !== null && (
+      {chatOpen && selectedChatEventId !== null && events.some(e => e.id === selectedChatEventId && e.responsible_person) && (
         <ChatDrawer
           open={chatOpen}
           onClose={() => {

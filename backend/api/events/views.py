@@ -1,14 +1,11 @@
 import csv
-import requests
 import hmac
 import hashlib
 import urllib.parse
 import json
-import logging
 import django.middleware.csrf
 from datetime import timedelta
 
-logger = logging.getLogger(__name__)
 from django.conf import settings
 from django.http import HttpResponse
 from django.utils.crypto import get_random_string
@@ -20,14 +17,15 @@ from rest_framework.views import APIView
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny
-from rest_framework.exceptions import PermissionDenied
-from rest_framework_simplejwt.tokens import RefreshToken, AccessToken
+from rest_framework.exceptions import AuthenticationFailed, NotFound, PermissionDenied
+from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.settings import api_settings
 from django_filters.rest_framework import DjangoFilterBackend
 from .models import *
 from .serializers import *
 from .pagination import OptionalPageNumberPagination
-from .authentication import set_auth_cookies
+from .access import manages_event, team_events, visible_events
+from .authentication import CookieJWTAuthentication, SessionRefreshToken, StreamTicket, set_auth_cookies
 
 
 def _ensure_csrf_cookie(request) -> None:
@@ -40,12 +38,25 @@ ENABLE_STRICT_DEADLINES = getattr(settings, 'ENABLE_STRICT_DEADLINES', True)
 ENABLE_EQUIPMENT_BOOKING = getattr(settings, 'ENABLE_EQUIPMENT_BOOKING', True)
 ENABLE_EVENT_CHAT = getattr(settings, 'ENABLE_EVENT_CHAT', True)
 ENABLE_SKILL_LEVELS = getattr(settings, 'ENABLE_SKILL_LEVELS', True)
-ENABLE_TELEGRAM_BOT = getattr(settings, 'ENABLE_TELEGRAM_BOT', True)
 ENABLE_CSV_REPORTS = getattr(settings, 'ENABLE_CSV_REPORTS', True)
 
-# Read config from settings
-TELEGRAM_BOT_TOKEN = getattr(settings, 'TELEGRAM_BOT_TOKEN', None)
-TELEGRAM_WEBAPP_URL = getattr(settings, 'TELEGRAM_WEBAPP_URL', 'http://localhost:5173')
+def telegram_enabled():
+    return bool(settings.ENABLE_TELEGRAM_BOT and settings.TELEGRAM_BOT_TOKEN)
+
+
+class PublicConfigView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        url = settings.PRIVACY_POLICY_URL
+        return Response({
+            'telegram_enabled': telegram_enabled(),
+            'operator': settings.PRIVACY_OPERATOR,
+            'contact': settings.PRIVACY_CONTACT,
+            'policy_url': url if url.startswith('https://') else '',
+        })
+
 
 def verify_telegram_init_data(init_data: str, bot_token: str) -> dict | None:
     if not init_data or not bot_token:
@@ -62,7 +73,7 @@ def verify_telegram_init_data(init_data: str, bot_token: str) -> dict | None:
         secret_key = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
         calculated_hash = hmac.new(secret_key, data_check_string.encode(), hashlib.sha256).hexdigest()
         
-        if calculated_hash != tg_hash:
+        if not hmac.compare_digest(calculated_hash, tg_hash):
             return None
             
         # Reject init_data older than 24 hours (replay attack protection)
@@ -72,14 +83,17 @@ def verify_telegram_init_data(init_data: str, bot_token: str) -> dict | None:
             return None
 
         user_data = json.loads(parsed_data.get('user', '{}'))
-        return user_data
-    except Exception as e:
-        logger.error("Telegram init data verification error: %s", e)
+        return user_data if user_data.get('id') else None
+    except (ValueError, TypeError, AttributeError):
         return None
 
-def send_tg_notification(chat_id, text, event_id=None, open_chat=False):
-    from .tasks import send_tg_notification_task
-    send_tg_notification_task.delay(chat_id, text, event_id, open_chat)
+def send_tg_notification(user):
+    if not telegram_enabled() or not user.telegram_id:
+        return
+    from .tasks import notify_user
+    # Queue only a local identifier. Resolve the current binding at delivery.
+    transaction.on_commit(lambda: notify_user.delay(user.pk))
+
 
 class UserViewSet(viewsets.ModelViewSet):
     queryset = User.objects.all().order_by('id')
@@ -117,8 +131,11 @@ class UserViewSet(viewsets.ModelViewSet):
             user = request.user
             user.first_name = request.data.get('first_name', user.first_name)
             user.last_name = request.data.get('last_name', user.last_name)
-            # telegram_id removed from mass assignment — use /telegram/link/ endpoint instead
-            user.save()
+            fields = ['first_name', 'last_name']
+            if request.data.get('unlink_telegram') is True:
+                user.telegram_id = None
+                fields.append('telegram_id')
+            user.save(update_fields=fields)
             return Response({'status': 'Профиль обновлен'})
 
         serializer = self.get_serializer(request.user)
@@ -126,7 +143,7 @@ class UserViewSet(viewsets.ModelViewSet):
         data['features'] = {
             'multiple_photographers': ENABLE_MULTIPLE_PHOTOGRAPHERS, 'strict_deadlines': ENABLE_STRICT_DEADLINES,
             'equipment_booking': ENABLE_EQUIPMENT_BOOKING, 'event_chat': ENABLE_EVENT_CHAT,
-            'skill_levels': ENABLE_SKILL_LEVELS, 'telegram_bot': ENABLE_TELEGRAM_BOT, 'csv_reports': ENABLE_CSV_REPORTS
+            'skill_levels': ENABLE_SKILL_LEVELS, 'telegram_bot': telegram_enabled(), 'csv_reports': ENABLE_CSV_REPORTS
         }
         return Response(data)
 
@@ -138,8 +155,8 @@ class UserViewSet(viewsets.ModelViewSet):
         init_data = request.data.get('init_data')
 
         is_telegram_verified = False
-        if init_data and user.telegram_id:
-            user_data = verify_telegram_init_data(init_data, TELEGRAM_BOT_TOKEN)
+        if init_data and telegram_enabled() and user.telegram_id:
+            user_data = verify_telegram_init_data(init_data, settings.TELEGRAM_BOT_TOKEN)
             if user_data and str(user_data.get('id')) == user.telegram_id:
                 is_telegram_verified = True
 
@@ -162,7 +179,12 @@ class UserViewSet(viewsets.ModelViewSet):
 
         user.set_password(new_password)
         user.save()
-        return Response({'status': 'Пароль успешно изменен'})
+        response = Response({'status': 'Пароль успешно изменен'})
+        if request.COOKIES.get(settings.JWT_ACCESS_COOKIE):
+            refresh = SessionRefreshToken.for_user(user)
+            set_auth_cookies(response, str(refresh.access_token), str(refresh))
+            _ensure_csrf_cookie(request)
+        return response
 
 class EquipmentViewSet(viewsets.ModelViewSet):
     queryset = Equipment.objects.all()
@@ -186,12 +208,9 @@ class EventViewSet(viewsets.ModelViewSet):
 
     def check_object_permissions(self, request, obj):
         super().check_object_permissions(request, obj)
-        if self.action in ['update', 'partial_update', 'destroy']:
-            if request.user.role == 'MAIN_ADMIN' or getattr(request.user, 'can_approve_events', False) or getattr(request.user, 'can_view_all_events', False):
-                return
-            if request.user.role == 'ORGANIZER' and obj.responsible_person == request.user:
-                return
-            raise PermissionDenied("У вас нет прав для изменения этого мероприятия.")
+        if self.action in {'update', 'partial_update', 'destroy', 'assign_participant', 'remove_participant'}:
+            if not manages_event(request.user, obj):
+                raise PermissionDenied("У вас нет прав для изменения этого мероприятия.")
 
     def perform_create(self, serializer):
         if self.request.user.role not in ['MAIN_ADMIN', 'ORGANIZER']:
@@ -199,15 +218,13 @@ class EventViewSet(viewsets.ModelViewSet):
         serializer.save(responsible_person=self.request.user)
 
     def get_queryset(self):
-        user = self.request.user
-        qs = Event.objects.all()
-        if user.role == 'MAIN_ADMIN' or getattr(user, 'can_view_all_events', False): return qs
-        elif user.role == 'MEDIA': return qs.exclude(status__in=['PENDING', 'REJECTED'])
-        return qs.filter(responsible_person=user)
+        return visible_events(self.request.user).select_related('responsible_person').prefetch_related(
+            'media_participants', 'locations', 'booked_equipment'
+        )
 
     @action(detail=False, methods=['GET'])
     def export_csv(self, request):
-        if not ENABLE_CSV_REPORTS or (request.user.role != 'MAIN_ADMIN' and not getattr(request.user, 'can_view_all_events', False)): return Response(status=403)
+        if not ENABLE_CSV_REPORTS or request.user.role != 'MAIN_ADMIN': return Response(status=403)
         qs = self.get_queryset()
         
         # Filter by date range
@@ -234,7 +251,7 @@ class EventViewSet(viewsets.ModelViewSet):
             value = '' if value is None else str(value)
             return f"'{value}" if value[:1] in ('=', '+', '-', '@') else value
 
-        writer.writerow(['Название съёмки', 'Дата', 'Время', 'Локация', 'Тип контента', 'Сложность', 'Статус', 'Организатор', 'Исполнители (СМИ)', 'Забронированная техника', 'Комментарий', 'Ссылка на результат'])
+        writer.writerow(['Название съёмки', 'Дата', 'Время', 'Локация', 'Тип контента', 'Сложность', 'Статус', 'Организатор', 'Исполнители (СМИ)', 'Забронированная техника'])
         for e in qs:
             writer.writerow([
                 csv_cell(e.title),
@@ -247,8 +264,6 @@ class EventViewSet(viewsets.ModelViewSet):
                 csv_cell(e.responsible_person.username if e.responsible_person else ''),
                 csv_cell(", ".join([u.username for u in e.media_participants.all()])),
                 csv_cell(", ".join([eq.name for eq in e.booked_equipment.all()])),
-                csv_cell(e.description),
-                csv_cell(e.result_link),
             ])
         return response
 
@@ -320,7 +335,7 @@ class EventViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['GET'])
     def analytics(self, request):
-        if request.user.role != 'MAIN_ADMIN' and not getattr(request.user, 'can_view_all_events', False):
+        if request.user.role != 'MAIN_ADMIN':
             raise PermissionDenied("У вас нет доступа к аналитике.")
 
         from django.db.models import Count, Q
@@ -519,7 +534,7 @@ class EventViewSet(viewsets.ModelViewSet):
                     )
             if event.media_participants.count() >= max_p: event.status = 'IN_PROGRESS'
             event.save()
-            if event.responsible_person.telegram_id: send_tg_notification(event.responsible_person.telegram_id, f"✅ Взяли вашу съемку '{event.title}'!", event_id=event.id)
+            send_tg_notification(event.responsible_person)
         return Response({'status': 'Успех'})
 
     @action(detail=True, methods=['post'])
@@ -554,9 +569,7 @@ class EventViewSet(viewsets.ModelViewSet):
                 event.status = 'IN_PROGRESS'
             event.save()
             
-            if user.telegram_id:
-                send_tg_notification(user.telegram_id, f"📝 Вас назначили на мероприятие '{event.title}'!", event_id=event.id)
-                
+            send_tg_notification(user)
             return Response({'status': 'Участник назначен'})
 
     @action(detail=True, methods=['post'])
@@ -584,9 +597,7 @@ class EventViewSet(viewsets.ModelViewSet):
                 event.status = 'OPEN'
             event.save()
             
-            if user.telegram_id:
-                send_tg_notification(user.telegram_id, f"❌ Вас сняли с мероприятия '{event.title}'", event_id=event.id)
-                
+            send_tg_notification(user)
             return Response({'status': 'Участник удален'})
 
     @action(detail=True, methods=['post'])
@@ -601,8 +612,7 @@ class EventViewSet(viewsets.ModelViewSet):
             event.result_link = ((event.result_link or "") + " " + new_link).strip()
             event.status = 'COMPLETED'
             event.save()
-            if event.responsible_person.telegram_id: send_tg_notification(event.responsible_person.telegram_id, f"🎉 Сдали работу '{event.title}': {new_link}", event_id=event.id)
-
+            send_tg_notification(event.responsible_person)
         return Response({'status': 'ok'})
 
     @action(detail=True, methods=['post'])
@@ -621,18 +631,13 @@ class EventViewSet(viewsets.ModelViewSet):
     def comments(self, request, pk=None):
         if not ENABLE_EVENT_CHAT: return Response(status=403)
         event = self.get_object()
-        is_participant = (
-            request.user.role == 'MAIN_ADMIN' or
-            event.responsible_person == request.user or
-            event.media_participants.filter(id=request.user.id).exists()
-        )
-        if not is_participant:
+        if not team_events(request.user).filter(pk=event.pk).exists():
             return Response({'error': 'Нет доступа к обсуждению этой задачи'}, status=403)
 
         if request.method == 'GET': return Response(CommentSerializer(event.comments.all(), many=True).data)
         comment = Comment.objects.create(event=event, author=request.user, text=request.data.get('text', ''))
-        if request.user != event.responsible_person and event.responsible_person.telegram_id:
-            send_tg_notification(event.responsible_person.telegram_id, f"💬 Новое сообщение в '{event.title}':\n{comment.text}", event_id=event.id, open_chat=True)
+        if request.user != event.responsible_person:
+            send_tg_notification(event.responsible_person)
         return Response(CommentSerializer(comment).data, status=201)
 
 class RegisterView(viewsets.ViewSet):
@@ -670,7 +675,14 @@ class InviteCodeViewSet(viewsets.ModelViewSet):
         invite = InviteCode.objects.create(code=get_random_string(10).upper(), role=role)
         return Response(self.get_serializer(invite).data, status=201)
 
-class TelegramAuthView(APIView):
+class TelegramView(APIView):
+    def initial(self, request, *args, **kwargs):
+        if not telegram_enabled():
+            raise NotFound()
+        super().initial(request, *args, **kwargs)
+
+
+class TelegramAuthView(TelegramView):
     permission_classes = [AllowAny]
 
     def post(self, request):
@@ -678,20 +690,17 @@ class TelegramAuthView(APIView):
         if not init_data:
             return Response({'error': 'init_data is required'}, status=status.HTTP_400_BAD_REQUEST)
 
-        user_data = verify_telegram_init_data(init_data, TELEGRAM_BOT_TOKEN)
+        user_data = verify_telegram_init_data(init_data, settings.TELEGRAM_BOT_TOKEN)
         if user_data is None:
             return Response({'error': 'Invalid Telegram signature'}, status=status.HTTP_400_BAD_REQUEST)
 
         telegram_id = str(user_data.get('id'))
         try:
-            user = User.objects.get(telegram_id=telegram_id)
-        except User.DoesNotExist:
-            return Response({
-                'error': 'User not registered',
-                'telegram_user': user_data
-            }, status=status.HTTP_404_NOT_FOUND)
+            user = User.objects.get(telegram_id=telegram_id, is_active=True)
+        except (User.DoesNotExist, User.MultipleObjectsReturned):
+            return Response({'error': 'User not registered'}, status=404)
 
-        refresh = RefreshToken.for_user(user)
+        refresh = SessionRefreshToken.for_user(user)
         response = Response({
             'status': 'ok',
             'user': UserSerializer(user).data
@@ -700,7 +709,7 @@ class TelegramAuthView(APIView):
         _ensure_csrf_cookie(request)
         return response
 
-class TelegramRegisterView(APIView):
+class TelegramRegisterView(TelegramView):
     permission_classes = [AllowAny]
 
     @transaction.atomic
@@ -712,7 +721,7 @@ class TelegramRegisterView(APIView):
         if not init_data or not invite_code or not username:
             return Response({'error': 'init_data, invite_code, and username are required'}, status=status.HTTP_400_BAD_REQUEST)
 
-        user_data = verify_telegram_init_data(init_data, TELEGRAM_BOT_TOKEN)
+        user_data = verify_telegram_init_data(init_data, settings.TELEGRAM_BOT_TOKEN)
         if user_data is None:
             return Response({'error': 'Invalid Telegram signature'}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -743,7 +752,7 @@ class TelegramRegisterView(APIView):
         invite.is_used = True
         invite.save()
 
-        refresh = RefreshToken.for_user(user)
+        refresh = SessionRefreshToken.for_user(user)
         response = Response({
             'status': 'ok',
             'user': UserSerializer(user).data
@@ -752,7 +761,7 @@ class TelegramRegisterView(APIView):
         _ensure_csrf_cookie(request)
         return response
 
-class TelegramLinkView(APIView):
+class TelegramLinkView(TelegramView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
@@ -760,7 +769,7 @@ class TelegramLinkView(APIView):
         if not init_data:
             return Response({'error': 'init_data is required'}, status=status.HTTP_400_BAD_REQUEST)
 
-        user_data = verify_telegram_init_data(init_data, TELEGRAM_BOT_TOKEN)
+        user_data = verify_telegram_init_data(init_data, settings.TELEGRAM_BOT_TOKEN)
         if user_data is None:
             return Response({'error': 'Invalid Telegram signature'}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -852,9 +861,6 @@ class EquipmentLoanViewSet(viewsets.ModelViewSet):
         loan.save()
         return Response(self.get_serializer(loan).data)
 
-from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
-from rest_framework_simplejwt.authentication import JWTAuthentication
-from django.http import StreamingHttpResponse
 
 class SkillViewSet(viewsets.ModelViewSet):
     queryset = Skill.objects.all()
@@ -910,35 +916,30 @@ class UpdatesView(APIView):
     permission_classes = [AllowAny]
 
     def _visible_logs(self, user, since_id):
-        if user.role == 'MAIN_ADMIN' or user.is_staff or user.is_superuser or getattr(user, 'can_view_all_events', False):
-            return UpdateLog.objects.filter(id__gt=since_id).order_by('id')
-
-        if user.role == 'MEDIA':
-            visible_events = Event.objects.exclude(status__in=['PENDING', 'REJECTED'])
+        logs = UpdateLog.objects.filter(id__gt=since_id).order_by('id')
+        allowed = Q(entity_type='equipment')
+        if user.role == 'MAIN_ADMIN':
+            allowed |= Q(entity_type__in=['event', 'user', 'loan'])
         else:
-            visible_events = Event.objects.filter(responsible_person=user)
-
-        visible_event_ids = visible_events.values('id')
-        visible_comment_ids = Comment.objects.filter(event_id__in=visible_event_ids).values('id')
-        visible_loan_ids = EquipmentLoan.objects.filter(user=user).values('id')
-        return UpdateLog.objects.filter(id__gt=since_id).filter(
-            Q(entity_type='event', entity_id__in=visible_event_ids)
-            | Q(entity_type='comment', entity_id__in=visible_comment_ids)
-            | Q(entity_type='loan', entity_id__in=visible_loan_ids)
-            | Q(entity_type='equipment')
-        ).order_by('id')
+            allowed |= Q(entity_type='event', entity_id__in=visible_events(user).values('pk'))
+            loans = EquipmentLoan.objects.all()
+            if not user.can_manage_warehouse:
+                loans = loans.filter(user=user)
+            allowed |= Q(entity_type='loan', entity_id__in=loans.values('pk'))
+        if ENABLE_EVENT_CHAT:
+            comments = Comment.objects.filter(event__in=team_events(user))
+            allowed |= Q(entity_type='comment', entity_id__in=comments.values('pk'))
+        return logs.filter(allowed)
 
     def get(self, request):
         user = request.user
         if not user or not user.is_authenticated:
-            # The SSE broker cannot send Authorization headers, so it forwards
-            # a short-lived ticket (see post()) instead of a long-lived JWT.
-            ticket = request.query_params.get('ticket')
+            ticket = request.headers.get('X-Stream-Ticket')
             if ticket:
                 try:
-                    validated_token = JWTAuthentication().get_validated_token(ticket)
-                    user = JWTAuthentication().get_user(validated_token)
-                except (InvalidToken, TokenError):
+                    user = CookieJWTAuthentication().get_user(StreamTicket(ticket))
+                    request.user = user
+                except (AuthenticationFailed, TokenError):
                     return Response({'error': 'Invalid ticket'}, status=401)
 
             if not user or not user.is_authenticated:
@@ -957,28 +958,30 @@ class UpdatesView(APIView):
             'entity_type': log.entity_type,
             'entity_id': log.entity_id,
             'action': log.action,
-            'extra_data': log.extra_data,
+            'extra_data': log.notification_data,
             'timestamp': log.timestamp.isoformat()
         } for log in new_logs]
 
         return Response({
-            'last_id': new_logs.last().id if new_logs.exists() else last_id,
+            'last_id': logs_data[-1]['id'] if logs_data else last_id,
             'logs': logs_data
         })
 
     def post(self, request):
-        """Issue a short-lived ticket for the SSE stream.
-
-        The browser exchanges its normal Authorization header for a ticket
-        that only lives a few seconds, so the value that ends up in the
-        /stream?ticket=... URL is useless to log readers within moments.
-        """
+        """Issue a stream-only credential without returning a secret to JavaScript."""
         if not request.user or not request.user.is_authenticated:
             return Response({'error': 'Unauthorized'}, status=401)
 
-        class SSEAccessToken(AccessToken):
-            lifetime = timedelta(seconds=getattr(settings, 'SSE_TICKET_LIFETIME', 30))
-
-        ticket = SSEAccessToken()
+        if not request.auth or not request.auth.get('sid'):
+            return Response({'error': 'Session required'}, status=401)
+        ticket = StreamTicket()
+        ticket['sid'] = request.auth['sid']
         ticket[api_settings.USER_ID_CLAIM] = getattr(request.user, api_settings.USER_ID_FIELD)
-        return Response({'ticket': str(ticket), 'expires_in': SSEAccessToken.lifetime.seconds})
+        lifetime = int(StreamTicket.lifetime.total_seconds())
+        response = Response({'expires_in': lifetime})
+        response.set_cookie(
+            'stream_ticket', str(ticket), max_age=lifetime, httponly=True,
+            samesite=settings.JWT_COOKIE_SAMESITE, secure=settings.JWT_COOKIE_SECURE,
+            path=settings.STREAM_COOKIE_PATH,
+        )
+        return response

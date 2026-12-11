@@ -12,8 +12,41 @@ next GET (e.g. /api/users/me/ at SPA startup). Clients that hold an unreadable
 (stale-domain) csrftoken instead recover via the refresh endpoint, which also
 re-issues the cookie — see the SPA's 403-retry in services/api.ts.
 """
+import json
+import logging
+
 import django.middleware.csrf
+from django.utils import timezone
 from django.conf import settings
+
+audit = logging.getLogger('events.audit')
+
+
+class AccessAuditMiddleware:
+    """Record API actions without bodies, query strings, cookies or free-form paths."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        response = self.get_response(request)
+        match = request.resolver_match
+        if not match or not request.path_info.startswith('/api/'):
+            return response
+        response['Cache-Control'] = 'private, no-store'
+        if request.method == 'OPTIONS' or match.url_name == 'updates' and request.method == 'GET':
+            return response
+        obj = str(match.kwargs.get('pk', ''))
+        audit.info(json.dumps({
+            'time': timezone.now().isoformat(),
+            'actor': getattr(request.user, 'pk', None),
+            'method': request.method,
+            'route': match.url_name,
+            'object': obj if obj.isdecimal() else None,
+            'status': response.status_code,
+        }))
+        return response
+
 
 SAFE_METHODS = ('GET', 'HEAD', 'OPTIONS', 'TRACE')
 

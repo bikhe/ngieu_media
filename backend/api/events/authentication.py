@@ -6,7 +6,13 @@ unsafe requests (POST/PUT/PATCH/DELETE) are additionally protected with
 Django's CSRF machinery: the frontend reads the csrftoken cookie and echoes
 it in the X-CSRFToken header.
 """
+from datetime import timedelta
+
 from django.conf import settings
+from django.contrib.sessions.backends.db import SessionStore
+from django.utils.crypto import constant_time_compare
+from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
+from rest_framework_simplejwt.tokens import AccessToken, RefreshToken, Token
 from django.middleware.csrf import CsrfViewMiddleware
 from rest_framework.exceptions import PermissionDenied
 from rest_framework_simplejwt.authentication import JWTAuthentication
@@ -28,9 +34,51 @@ class CSRFCheck(CsrfViewMiddleware):
         return reason
 
 
+class StreamTicket(Token):
+    token_type = 'stream'
+    lifetime = timedelta(seconds=30)
+
+
+class SessionRefreshToken(RefreshToken):
+    @classmethod
+    def for_user(cls, user):
+        token = super().for_user(user)
+        # Keep revocable state server-side. No JWT or password goes into the session.
+        session = SessionStore()
+        session['media_user'] = user.pk
+        session['media_auth'] = user.get_session_auth_hash()
+        session.set_expiry(cls.lifetime)
+        session.create()
+        token['sid'] = session.session_key
+        return token
+
+
+def revoke_session(request):
+    for name, token_type in ((settings.JWT_REFRESH_COOKIE, RefreshToken),
+                             (settings.JWT_ACCESS_COOKIE, AccessToken)):
+        raw = request.COOKIES.get(name)
+        if not raw:
+            continue
+        try:
+            sid = token_type(raw).get('sid')
+        except TokenError:
+            continue
+        if sid:
+            SessionStore(session_key=sid).delete()
+
+
 class CookieJWTAuthentication(JWTAuthentication):
     """Authenticates via Authorization header (B2B clients, SSE broker) or
     via the httpOnly access cookie (browsers)."""
+
+    def get_user(self, validated_token):
+        user = super().get_user(validated_token)
+        session = SessionStore(session_key=validated_token.get('sid'))
+        if session.get('media_user') != user.pk or not constant_time_compare(
+            session.get('media_auth', ''), user.get_session_auth_hash()
+        ):
+            raise InvalidToken('Session expired')
+        return user
 
     def authenticate(self, request):
         header = self.get_header(request)
@@ -76,13 +124,7 @@ def set_auth_cookies(response, access: str, refresh: str) -> None:
 
 
 def clear_auth_cookies(response) -> None:
-    """Remove auth cookies (logout / failed refresh).
-
-    Both the domain-wide and the host-only variant are deleted: sessions
-    created before JWT_COOKIE_DOMAIN was introduced hold host-only cookies,
-    and delete_cookie() only removes the exact variant it is called with.
-    """
-    domain = getattr(settings, 'JWT_COOKIE_DOMAIN', None)
+    """Remove host-only credentials."""
+    response.delete_cookie('stream_ticket', path=settings.STREAM_COOKIE_PATH)
     for name in (settings.JWT_ACCESS_COOKIE, settings.JWT_REFRESH_COOKIE):
-        response.delete_cookie(name, path='/', domain=domain)
         response.delete_cookie(name, path='/')

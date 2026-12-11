@@ -7,6 +7,9 @@ import {
   TextField,
   Button,
   Box,
+  Checkbox,
+  FormControlLabel,
+  Link,
 } from '@mui/material';
 import { apiService } from '../services/api';
 
@@ -28,6 +31,7 @@ interface ProfileModalProps {
     first_name?: string;
     last_name?: string;
     telegram_id?: string;
+    features?: Record<string, boolean>;
   };
   onSave: () => void;
 }
@@ -40,14 +44,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 }) => {
   const [firstName, setFirstName] = useState(user?.first_name || '');
   const [lastName, setLastName] = useState(user?.last_name || '');
-  const [telegramId, setTelegramId] = useState(user?.telegram_id || '');
+  const [unlinkTelegram, setUnlinkTelegram] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const [changePassOpen, setChangePassOpen] = useState(false);
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
 
-  const isTelegramWebApp = !!getTelegramInitData();
+  const isTelegramWebApp = !!(user?.features?.telegram_bot && user.telegram_id && getTelegramInitData());
 
   const handleSave = async () => {
     setSaving(true);
@@ -69,7 +73,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           return;
         }
         
-        const initData = getTelegramInitData();
+        const initData = isTelegramWebApp ? getTelegramInitData() : undefined;
         const passSuccess = await apiService.changePassword(
           isTelegramWebApp ? null : oldPassword,
           newPassword,
@@ -82,7 +86,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         }
       }
 
-      const success = await apiService.updateProfile(firstName, lastName, telegramId);
+      const success = await apiService.updateProfile(firstName, lastName, unlinkTelegram);
       if (success) {
         onSave();
         onClose();
@@ -92,8 +96,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       } else {
         alert('Ошибка при сохранении профиля.');
       }
-    } catch (err) {
-      console.error(err);
+    } catch {
       alert('Ошибка соединения.');
     } finally {
       setSaving(false);
@@ -119,14 +122,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             fullWidth
             variant="outlined"
           />
-          <TextField
-            label="Telegram ID (для бота)"
-            value={telegramId}
-            onChange={(e) => setTelegramId(e.target.value)}
-            fullWidth
-            variant="outlined"
-            helperText="Необходим для получения уведомлений в Telegram"
-          />
+          {user?.telegram_id && (
+            <FormControlLabel
+              control={<Checkbox checked={unlinkTelegram} onChange={e => setUnlinkTelegram(e.target.checked)} />}
+              label="Отвязать Telegram при сохранении. Для следующего входа понадобится пароль."
+            />
+          )}
+          <Link href="/privacy" target="_blank" rel="noopener noreferrer">Обработка персональных данных</Link>
 
           <Button
             size="small"

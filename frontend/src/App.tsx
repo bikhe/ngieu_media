@@ -1,8 +1,8 @@
 import { useState, useEffect, lazy, Suspense } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import Box from '@mui/material/Box';
 import CircularProgress from '@mui/material/CircularProgress';
-import Typography from '@mui/material/Typography';
+import PrivacyPage from './components/PrivacyPage';
 
 import LoginScreen from './components/LoginScreen';
 import MainLayout from './layouts/MainLayout';
@@ -53,8 +53,9 @@ const RequireAuth = ({ children, requireAdmin = false }: { children: React.React
         if (me && me.id) {
           setIsAuth(true);
           setIsAdmin(Boolean(
-            me.role === 'MAIN_ADMIN' || me.is_staff || me.is_superuser ||
-            me.can_approve_events || me.can_manage_warehouse || me.can_view_all_events
+            me.role === 'MAIN_ADMIN' ||
+            (location.pathname === '/warehouse' && me.can_manage_warehouse) ||
+            (location.pathname === '/users' && (me.is_staff || me.is_superuser))
           ));
         }
       } catch (err) {
@@ -65,7 +66,7 @@ const RequireAuth = ({ children, requireAdmin = false }: { children: React.React
       }
     };
     checkAuth();
-  }, []);
+  }, [location.pathname]);
 
   if (loading) {
     return (
@@ -76,7 +77,7 @@ const RequireAuth = ({ children, requireAdmin = false }: { children: React.React
   }
 
   if (!isAuth) {
-    return <Navigate to="/login" state={{ from: location }} replace />;
+    return <Navigate to={{ pathname: "/login", hash: location.hash }} state={{ from: location.pathname }} replace />;
   }
 
   if (requireAdmin && !isAdmin) {
@@ -120,58 +121,14 @@ const IndexPage = () => {
   return isAdmin ? <AdminDashboard /> : <HomeScreen />;
 };
 
+function LoginRoute() {
+  const navigate = useNavigate();
+  return <LoginScreen onLoginSuccess={() => navigate('/', { replace: true })} />;
+}
+
 function AppContent() {
-  const tg = window.Telegram?.WebApp;
-  const isTWA = !!(tg && tg.initData);
-
-  const [globalLoading, setGlobalLoading] = useState(true);
-  const [twaUser, setTwaUser] = useState<TelegramWebAppUser | null>(null);
-
-  useEffect(() => {
-    if (tg) {
-      tg.ready();
-      tg.expand();
-    }
-  }, [tg]);
-
-  useEffect(() => {
-    const autoLogin = async () => {
-      if (isTWA) {
-        try {
-          const loginRes = await apiService.telegramLogin(tg.initData);
-          if (!loginRes) {
-            const unsafeUser = tg.initDataUnsafe?.user;
-            if (unsafeUser) {
-              setTwaUser(unsafeUser);
-            }
-          } else {
-            setTwaUser({
-              id: loginRes.id,
-              username: loginRes.username,
-              first_name: loginRes.first_name || '',
-              last_name: loginRes.last_name,
-            });
-          }
-        } catch (err) {
-          console.error('TWA auto-login failed:', err);
-        }
-      }
-      setGlobalLoading(false);
-    };
-
-    autoLogin();
-  }, [isTWA, tg]);
-
-  if (globalLoading) {
-    return (
-      <Box sx={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', height: '100vh', gap: 2 }}>
-        <CircularProgress />
-        <Typography variant="body2" color="text.secondary">
-          Загрузка платформы...
-        </Typography>
-      </Box>
-    );
-  }
+  // Keep the information page public, including on first visit before setup.
+  if (window.location.pathname === '/privacy') return <PrivacyPage />;
 
   return (
     <BrowserRouter>
@@ -184,7 +141,7 @@ function AppContent() {
         }
       >
         <Routes>
-        <Route path="/login" element={<LoginScreen onLoginSuccess={() => window.location.href = '/'} twaUser={twaUser} initData={tg?.initData} />} />
+        <Route path="/login" element={<LoginRoute />} />
         
         <Route path="/" element={<RequireAuth><MainLayout /></RequireAuth>}>
           {/* Dynamic dashboard for all */}

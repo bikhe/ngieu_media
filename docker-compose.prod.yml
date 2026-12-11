@@ -5,7 +5,7 @@ services:
     environment:
       POSTGRES_DB: ${DB_NAME:-events_db}
       POSTGRES_USER: ${DB_USER:-events_user}
-      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     # Port 5432 is not exposed for security in production
@@ -33,9 +33,10 @@ services:
              gunicorn --bind 0.0.0.0:8000 --workers 3 core.wsgi:application"
 
   bot:
+    profiles: [telegram]
     build:
       context: ./backend/api
-    restart: always
+    restart: on-failure
     depends_on:
       - db
       - backend
@@ -58,17 +59,29 @@ services:
       - update-broker
     volumes:
       - django_static:/usr/share/nginx/html/django_static:ro
-      - django_media:/usr/share/nginx/html/django_media:ro
       - /etc/letsencrypt:/etc/letsencrypt:ro
       - /var/lib/letsencrypt:/var/lib/letsencrypt:ro
 
   update-broker:
+    environment:
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-https://admin.pivas.su,https://mobile.pivas.su}
     build:
       context: ./backend/update-broker
     restart: always
     depends_on:
       - redis
       - backend
+
+  celery_beat:
+    build:
+      context: ./backend/api
+    restart: always
+    depends_on:
+      - redis
+      - backend
+    env_file:
+      - ./backend/api/.env
+    command: celery -A core beat -l info --schedule=/tmp/celerybeat-schedule
 
   celery_worker:
     build:

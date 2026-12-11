@@ -247,6 +247,15 @@ class UpdateLog(models.Model):
     timestamp = models.DateTimeField(auto_now_add=True)
     extra_data = models.JSONField(null=True, blank=True)
 
+    @property
+    def notification_data(self):
+        # Also filter historical rows written before payload minimisation.
+        if self.entity_type == 'comment' and isinstance(self.extra_data, dict):
+            event_id = self.extra_data.get('event_id')
+            if type(event_id) is int:
+                return {'event_id': event_id}
+        return {}
+
     def __str__(self):
         return f"{self.entity_type} {self.entity_id} {self.action} at {self.timestamp}"
 
@@ -271,20 +280,7 @@ def log_save(sender, instance, created, **kwargs):
     extra_data = {}
     if entity_type == 'comment':
         extra_data['event_id'] = instance.event_id
-        extra_data['author'] = instance.author.username
-        extra_data['text'] = instance.text[:100]
-    elif entity_type == 'event':
-        extra_data['title'] = instance.title
-        extra_data['status'] = instance.status
-    elif entity_type == 'loan':
-        extra_data['status'] = instance.status
-        extra_data['user'] = instance.user.username
-        if instance.event:
-            extra_data['event_id'] = instance.event_id
-    elif entity_type == 'user':
-        extra_data['username'] = instance.username
-        extra_data['role'] = instance.role
-    
+
     # Auto-cleanup old logs has been moved to Celery task: cleanup_update_logs
 
     UpdateLog.objects.create(
@@ -307,10 +303,6 @@ def log_delete(sender, instance, **kwargs):
     extra_data = {}
     if entity_type == 'comment':
         extra_data['event_id'] = instance.event_id
-    elif entity_type == 'loan' and instance.event:
-        extra_data['event_id'] = instance.event_id
-    elif entity_type == 'user':
-        extra_data['username'] = instance.username
 
     UpdateLog.objects.create(
         entity_type=entity_type,
@@ -352,7 +344,7 @@ def publish_update_log_to_redis(sender, instance, created, **kwargs):
                 'entity_type': instance.entity_type,
                 'entity_id': instance.entity_id,
                 'action': instance.action,
-                'extra_data': instance.extra_data,
+                'extra_data': instance.notification_data,
                 'timestamp': instance.timestamp.isoformat()
             }
             r.publish('ngieu_updates', json.dumps({'type': 'updates', 'logs': [log_data]}))

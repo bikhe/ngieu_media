@@ -1,5 +1,6 @@
 from rest_framework import serializers
 from .models import *
+from .access import team_events
 
 class SkillSerializer(serializers.ModelSerializer):
     class Meta:
@@ -26,7 +27,7 @@ class UserSerializer(serializers.ModelSerializer):
             'phone_number', 'skill_level', 'is_staff', 'is_superuser',
             'can_approve_events', 'can_manage_warehouse', 'can_view_all_events',
         ]
-        read_only_fields = ['is_staff', 'is_superuser']
+        read_only_fields = ['is_staff', 'is_superuser', 'telegram_id']
 
 class InviteCodeSerializer(serializers.ModelSerializer):
     class Meta: model = InviteCode; fields = '__all__'
@@ -54,6 +55,16 @@ class CommentSerializer(serializers.ModelSerializer):
         fields = ['id', 'event', 'author', 'text', 'created_at']
         read_only_fields = ['author', 'event']
 
+class EventCatalogueSerializer(serializers.ModelSerializer):
+    locations = LocationSerializer(many=True, read_only=True)
+    participants_count = serializers.IntegerField(source='media_participants.count', read_only=True)
+
+    class Meta:
+        model = Event
+        fields = ['id', 'title', 'status', 'date', 'time', 'end_time', 'deadline',
+                  'content_type', 'required_skill', 'max_participants', 'locations', 'participants_count']
+
+
 class EventSerializer(serializers.ModelSerializer):
     responsible_person = PublicUserSerializer(read_only=True)
     media_participants = PublicUserSerializer(many=True, read_only=True)
@@ -70,6 +81,19 @@ class EventSerializer(serializers.ModelSerializer):
     )
     participant_details = serializers.JSONField(required=False)
     class Meta: model = Event; fields = '__all__'
+
+    def to_representation(self, instance):
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if user and user.is_authenticated:
+            if user.role == 'MAIN_ADMIN' or instance.responsible_person_id == user.pk or any(
+                participant.pk == user.pk for participant in instance.media_participants.all()
+            ):
+                data = super().to_representation(instance)
+                data['participants_count'] = len(data['media_participants'])
+                return data
+        # The catalogue has an explicit allowlist. Newly added fields stay private.
+        return EventCatalogueSerializer(instance).data
 
     def validate(self, attrs):
         booked_equipment = attrs.get('booked_equipment')
@@ -133,6 +157,10 @@ class EquipmentLoanSerializer(serializers.ModelSerializer):
         loan_start = attrs.get('loan_start')
         loan_end = attrs.get('loan_end')
         event = attrs.get('event')
+        if event and 'request' in self.context:
+            user = self.context['request'].user
+            if not team_events(user).filter(pk=event.pk).exists():
+                raise serializers.ValidationError("Нет доступа к мероприятию.")
         
         # Prefill from event if not specified
         if event and (not loan_start or not loan_end):

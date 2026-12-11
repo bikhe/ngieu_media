@@ -1,10 +1,9 @@
 """Tests for registration, invite codes, profile management, password change
 and the httpOnly-cookie JWT flow."""
 import time
-from unittest import mock
 
 from django.conf import settings
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils.crypto import get_random_string
 from rest_framework import status
 from rest_framework.test import APIClient
@@ -170,9 +169,8 @@ class CookieCsrfBrowserFlowTests(TestCase):
         self._login()
         response = self.client.post('/api/token/refresh/')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        # The access cookie must carry the shared domain, not spawn a
-        # host-only duplicate.
-        self.assertEqual(response.cookies['access']['domain'], settings.JWT_COOKIE_DOMAIN)
+        self.assertEqual(response.cookies['access']['domain'], '')
+        self.assertEqual(response.cookies['refresh']['domain'], '')
         self.assertTrue(response.cookies['access']['httponly'])
         # The refreshed session can still make unsafe requests: the rotated
         # csrftoken came back with the response.
@@ -360,8 +358,9 @@ class SuperuserManagerTests(TestCase):
         self.assertFalse(user.can_approve_events)
 
 
+@override_settings(ENABLE_TELEGRAM_BOT=True, TELEGRAM_BOT_TOKEN='test-only')
 class TelegramAuthTests(TestCase):
-    """Telegram views use a module-level token read from settings, so patch it."""
+    """Use a fake token with the integration explicitly enabled."""
 
     BOT_TOKEN = get_random_string(20) + ':TESTTOKEN'
 
@@ -369,18 +368,18 @@ class TelegramAuthTests(TestCase):
         self.client = APIClient()
 
     def test_telegram_auth_missing_init_data(self):
-        with mock.patch('events.views.TELEGRAM_BOT_TOKEN', self.BOT_TOKEN):
+        with override_settings(TELEGRAM_BOT_TOKEN=self.BOT_TOKEN):
             response = self.client.post('/api/telegram/auth/', {})
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_telegram_auth_invalid_signature(self):
-        with mock.patch('events.views.TELEGRAM_BOT_TOKEN', self.BOT_TOKEN):
+        with override_settings(TELEGRAM_BOT_TOKEN=self.BOT_TOKEN):
             response = self.client.post('/api/telegram/auth/', {'init_data': 'auth_date=1&hash=bad'})
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_telegram_auth_unregistered_user(self):
         init_data = make_telegram_init_data(424242, self.BOT_TOKEN)
-        with mock.patch('events.views.TELEGRAM_BOT_TOKEN', self.BOT_TOKEN):
+        with override_settings(TELEGRAM_BOT_TOKEN=self.BOT_TOKEN):
             response = self.client.post('/api/telegram/auth/', {'init_data': init_data})
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual(response.data['error'], 'User not registered')
@@ -388,7 +387,7 @@ class TelegramAuthTests(TestCase):
     def test_telegram_auth_registered_user_gets_cookies(self):
         user = User.objects.create_user(username='tguser', password=PASSWORD, telegram_id='777')
         init_data = make_telegram_init_data(777, self.BOT_TOKEN)
-        with mock.patch('events.views.TELEGRAM_BOT_TOKEN', self.BOT_TOKEN):
+        with override_settings(TELEGRAM_BOT_TOKEN=self.BOT_TOKEN):
             response = self.client.post('/api/telegram/auth/', {'init_data': init_data})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data['user']['id'], user.id)
@@ -398,7 +397,7 @@ class TelegramAuthTests(TestCase):
     def test_telegram_register_success(self):
         InviteCode.objects.create(code='TGINV1', role='MEDIA')
         init_data = make_telegram_init_data(555, self.BOT_TOKEN)
-        with mock.patch('events.views.TELEGRAM_BOT_TOKEN', self.BOT_TOKEN):
+        with override_settings(TELEGRAM_BOT_TOKEN=self.BOT_TOKEN):
             response = self.client.post('/api/telegram/register/', {
                 'init_data': init_data, 'invite_code': 'TGINV1', 'username': 'tg_new'
             })
@@ -413,7 +412,7 @@ class TelegramAuthTests(TestCase):
         User.objects.create_user(username='existing', password=PASSWORD, telegram_id='555')
         InviteCode.objects.create(code='TGINV2', role='MEDIA')
         init_data = make_telegram_init_data(555, self.BOT_TOKEN)
-        with mock.patch('events.views.TELEGRAM_BOT_TOKEN', self.BOT_TOKEN):
+        with override_settings(TELEGRAM_BOT_TOKEN=self.BOT_TOKEN):
             response = self.client.post('/api/telegram/register/', {
                 'init_data': init_data, 'invite_code': 'TGINV2', 'username': 'another'
             })
@@ -427,7 +426,7 @@ class TelegramAuthTests(TestCase):
         user = User.objects.create_user(username='linkme', password=PASSWORD)
         self.client.force_authenticate(user=user)
         init_data = make_telegram_init_data(888, self.BOT_TOKEN)
-        with mock.patch('events.views.TELEGRAM_BOT_TOKEN', self.BOT_TOKEN):
+        with override_settings(TELEGRAM_BOT_TOKEN=self.BOT_TOKEN):
             response = self.client.post('/api/telegram/link/', {'init_data': init_data})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         user.refresh_from_db()
@@ -438,7 +437,7 @@ class TelegramAuthTests(TestCase):
         user = User.objects.create_user(username='attacker', password=PASSWORD)
         self.client.force_authenticate(user=user)
         init_data = make_telegram_init_data(999, self.BOT_TOKEN)
-        with mock.patch('events.views.TELEGRAM_BOT_TOKEN', self.BOT_TOKEN):
+        with override_settings(TELEGRAM_BOT_TOKEN=self.BOT_TOKEN):
             response = self.client.post('/api/telegram/link/', {'init_data': init_data})
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         user.refresh_from_db()

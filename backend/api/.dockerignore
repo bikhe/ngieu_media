@@ -1,0 +1,9 @@
+**
+!requirements.txt
+!manage.py
+!core/
+!core/**/*.py
+!events/
+!events/**/*.py
+**/__pycache__/
+**/.env*

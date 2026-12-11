@@ -8,4 +8,4 @@ COPY . .
 
 RUN adduser -D appuser
 USER appuser
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8001"]
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]

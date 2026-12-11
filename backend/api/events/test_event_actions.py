@@ -410,7 +410,8 @@ class ExportCsvTests(TestCase):
         self.assertIn('org', data)          # organizer
         self.assertIn('media1', data)       # participant
         self.assertIn('Cam CSV', data)      # equipment
-        self.assertIn('https://result.example.com', data)
+        self.assertNotIn('https://result.example.com', data)
+        self.assertNotIn('desc', data)
 
     def test_export_date_range_filter(self):
         from datetime import timedelta
@@ -458,19 +459,19 @@ class UpdatesFeedTests(TestCase):
         self.assertEqual(response.data['last_id'], logs[0]['id'])
 
     def test_ticket_flow(self):
-        self.client.force_authenticate(user=self.user)
+        self.client.post('/api/token/', {'username': self.user.username, 'password': PASSWORD})
         issued = self.client.post('/api/updates/')
         self.assertEqual(issued.status_code, status.HTTP_200_OK)
-        self.assertIn('ticket', issued.data)
+        self.assertNotIn('ticket', issued.data)
+        self.assertTrue(issued.cookies['stream_ticket']['httponly'])
         self.assertIn('expires_in', issued.data)
 
-        self.client.force_authenticate(user=None)
-        polled = self.client.get('/api/updates/', {'ticket': issued.data['ticket']})
+        polled = APIClient().get('/api/updates/', HTTP_X_STREAM_TICKET=issued.cookies['stream_ticket'].value)
         self.assertEqual(polled.status_code, status.HTTP_200_OK)
 
     def test_invalid_ticket_rejected(self):
         self.client.force_authenticate(user=None)
-        response = self.client.get('/api/updates/', {'ticket': 'garbage.token.here'})
+        response = self.client.get('/api/updates/', HTTP_X_STREAM_TICKET='garbage.token.here')
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
 
@@ -486,8 +487,7 @@ class UpdateLogSignalTests(TestCase):
         )
         log = UpdateLog.objects.filter(entity_type='event', entity_id=event.id).latest('id')
         self.assertEqual(log.action, 'create')
-        self.assertEqual(log.extra_data['title'], 'Logged')
-        self.assertEqual(log.extra_data['status'], 'OPEN')
+        self.assertEqual(log.extra_data, {})
 
     def test_event_update_logged(self):
         event = Event.objects.create(
@@ -496,7 +496,7 @@ class UpdateLogSignalTests(TestCase):
         event.title = 'Second'
         event.save()
         log = UpdateLog.objects.filter(entity_type='event', action='update').latest('id')
-        self.assertEqual(log.extra_data['title'], 'Second')
+        self.assertEqual(log.extra_data, {})
 
     def test_event_delete_logged(self):
         event = Event.objects.create(
@@ -513,14 +513,13 @@ class UpdateLogSignalTests(TestCase):
         EquipmentLoan.objects.create(equipment=camera, user=media, status='ISSUED')
         log = UpdateLog.objects.filter(entity_type='loan').latest('id')
         self.assertEqual(log.action, 'create')
-        self.assertEqual(log.extra_data['status'], 'ISSUED')
-        self.assertEqual(log.extra_data['user'], 'm')
+        self.assertEqual(log.extra_data, {})
 
-    def test_user_create_logged_with_role(self):
-        User.objects.create_user(username='fresh', password=PASSWORD, role='MEDIA')
-        log = UpdateLog.objects.filter(entity_type='user', extra_data__username='fresh').latest('id')
+    def test_user_create_logged_without_profile_fields(self):
+        user = User.objects.create_user(username='fresh', password=PASSWORD, role='MEDIA')
+        log = UpdateLog.objects.filter(entity_type='user', entity_id=user.pk).latest('id')
         self.assertEqual(log.action, 'create')
-        self.assertEqual(log.extra_data['role'], 'MEDIA')
+        self.assertEqual(log.extra_data, {})
 
 
 class EventTemplateAndDirectoryTests(TestCase):

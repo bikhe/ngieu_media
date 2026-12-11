@@ -16,6 +16,29 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('app_setup_completed', 'true'));
 });
 
+test('privacy information is public and Telegram does not sign in automatically', async ({ page }) => {
+  const calls: string[] = [];
+  page.on('request', request => {
+    if (request.url().includes('/telegram/') || request.url().includes('telegram-web-app.js')) calls.push(request.url());
+  });
+  await page.goto('/login#tgWebAppData=example');
+  await expect(page.getByRole('link', { name: 'Обработка персональных данных' })).toHaveAttribute('href', '/privacy');
+  await page.getByRole('button', { name: 'Войти через Telegram' }).click();
+  await expect(page.getByRole('alert')).toContainText('отключён');
+  await page.goto('/privacy');
+  await expect(page.getByRole('heading', { name: 'Обработка персональных данных' })).toBeVisible();
+  expect(calls).toEqual([]);
+});
+
+test('the event stream does not expose a credential in the URL', async ({ page }) => {
+  const stream = page.waitForRequest(request => new URL(request.url()).pathname === '/api/updates/stream');
+  await page.goto('/login');
+  await login(page, 'testdata_operator', process.env.E2E_MEDIA_PASSWORD!);
+  expect([...new URL((await stream).url()).searchParams.keys()]).toEqual(['since_id']);
+  const ticket = (await page.context().cookies()).find(cookie => cookie.name === 'stream_ticket');
+  expect(ticket?.httpOnly).toBe(true);
+});
+
 test('warehouse redirects anonymous visitors and denies access to a media user', async ({ page }) => {
   await page.goto('/warehouse');
   await expect(page).toHaveURL(/\/login$/);

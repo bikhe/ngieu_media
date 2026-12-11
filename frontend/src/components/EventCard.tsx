@@ -78,7 +78,7 @@ export const EventCard: React.FC<EventCardProps> = ({
   const canChat = isAdmin || isCreator || isMyTask;
 
   const isParticipant = Boolean(currentUser.id && event.media_participants?.some(p => p.id === currentUser.id));
-  const participantsCount = event.media_participants?.length || 0;
+  const participantsCount = event.participants_count ?? event.media_participants?.length ?? 0;
   const isFull = participantsCount >= (event.max_participants ?? 1);
 
   const orgName = event.responsible_person?.first_name
@@ -163,7 +163,7 @@ export const EventCard: React.FC<EventCardProps> = ({
           </Typography>
         )}
 
-        {participantsCount > 0 && (
+        {!!event.media_participants?.length && (
           <Box sx={{ display: 'flex', gap: 0.5, mb: 1.5, flexWrap: 'wrap' }}>
             {event.media_participants?.map(p => {
               const fullName = `${p.first_name || ''} ${p.last_name || ''}`.trim() || p.username;
@@ -183,13 +183,12 @@ export const EventCard: React.FC<EventCardProps> = ({
           </Box>
         )}
 
-        {/* Organizer */}
-        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1, wordBreak: 'break-word' }}>
+        {event.responsible_person && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1, wordBreak: 'break-word' }}>
           Орг: <span style={{ fontWeight: 500 }}>{orgName}</span>
           {event.responsible_person?.phone_number && (
             <span style={{ marginLeft: 4, color: 'inherit' }}>({event.responsible_person.phone_number})</span>
           )}
-        </Typography>
+        </Typography>}
 
         {/* Actions Row */}
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1, mt: 'auto' }}>

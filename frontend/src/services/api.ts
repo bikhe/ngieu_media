@@ -27,6 +27,7 @@ export interface Event {
   document_link?: string;
   result_link?: string;
   max_participants?: number;
+  participants_count?: number;
   location_ids?: number[];
   equipment_ids?: number[];
   responsible_person?: { id: number; username?: string; first_name?: string; last_name?: string; phone_number?: string } | null;
@@ -178,7 +179,19 @@ api.interceptors.response.use(
   }
 );
 
+export interface PublicConfig {
+  operator: string;
+  contact: string;
+  policy_url: string;
+  telegram_enabled: boolean;
+}
+
 export const apiService = {
+  async publicConfig(): Promise<PublicConfig> {
+    const { data } = await axios.get<PublicConfig>(API_BASE_URL + '/public-config/', { withCredentials: false });
+    return data;
+  },
+
   async login(username: string, password: string): Promise<boolean> {
     try {
       // The backend sets httpOnly auth cookies; nothing to store client-side.
@@ -206,9 +219,11 @@ export const apiService = {
     try {
       await api.post('/token/logout/');
     } catch {
-      // Clearing cookies server-side failed — proceed with the local reload.
+      alert('Не удалось завершить сеанс. Повторите попытку.');
+      return;
     }
-    window.location.reload();
+    sessionStorage.removeItem('__telegram__initParams');
+    window.location.replace('/login');
   },
 
   async getUserMe(): Promise<AppUser> {
@@ -216,12 +231,12 @@ export const apiService = {
     return res.data;
   },
 
-  async updateProfile(fName: string, lName: string, tgId: string): Promise<boolean> {
+  async updateProfile(fName: string, lName: string, unlinkTelegram: boolean): Promise<boolean> {
     try {
       const res = await api.post('/users/me/', {
         first_name: fName,
         last_name: lName,
-        telegram_id: tgId,
+        unlink_telegram: unlinkTelegram,
       });
       return res.status === 200;
     } catch {
@@ -433,8 +448,9 @@ export const apiService = {
       // The backend sets httpOnly auth cookies and returns the user payload.
       const res = await api.post<{ status: string; user: AppUser }>('/telegram/auth/', { init_data: initData });
       return res.status === 200 ? res.data.user : null;
-    } catch {
-      return null;
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response?.data?.error === 'User not registered') return null;
+      throw error;
     }
   },
 

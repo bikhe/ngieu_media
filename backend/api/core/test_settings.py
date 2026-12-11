@@ -25,6 +25,9 @@ PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
 # Telegram notifications must not hit the network during tests
 TELEGRAM_BOT_TOKEN = None
 ENABLE_TELEGRAM_BOT = False
+JWT_ACCESS_COOKIE = 'access'
+JWT_REFRESH_COOKIE = 'refresh'
+LOGGING['loggers']['events.audit']['level'] = 'WARNING'
 
 # The update-log signal publishes to Redis; point it at localhost so failed
 # connections are instant instead of waiting on DNS for the "redis" hostname.

@@ -1,7 +1,7 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from .views import (
-    UserViewSet, EventViewSet, RegisterView, InviteCodeViewSet, EquipmentViewSet,
+    PublicConfigView, UserViewSet, EventViewSet, RegisterView, InviteCodeViewSet, EquipmentViewSet,
     TelegramAuthView, TelegramRegisterView, TelegramLinkView, EquipmentLoanViewSet,
     UpdatesView, SkillViewSet, EventTemplateViewSet, LocationViewSet, EventRoleViewSet
 )
@@ -19,6 +19,7 @@ router.register(r'event-roles', EventRoleViewSet)
 
 urlpatterns = [
     path('', include(router.urls)),
+    path('public-config/', PublicConfigView.as_view()),
     path('register/', RegisterView.as_view({'post': 'create'}), name='register'),
     path('telegram/auth/', TelegramAuthView.as_view(), name='telegram_auth'),
     path('telegram/register/', TelegramRegisterView.as_view(), name='telegram_register'),

@@ -14,28 +14,56 @@ import { apiService } from '../services/api';
 
 interface LoginScreenProps {
   onLoginSuccess: () => void;
-  twaUser?: {
-    id: number;
-    username?: string;
-    first_name: string;
-    last_name?: string;
-  } | null;
-  initData?: string;
 }
 
-export const LoginScreen: React.FC<LoginScreenProps> = ({ 
-  onLoginSuccess, 
-  twaUser = null, 
-  initData = '' 
-}) => {
+export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
+  const [twaUser, setTwaUser] = useState<{ first_name: string } | null>(null);
+  const [initData, setInitData] = useState('');
   const isTwaRegister = twaUser !== null;
   const [isLogin, setIsLogin] = useState(!isTwaRegister);
-  const [username, setUsername] = useState(twaUser?.username || '');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [inviteCode, setInviteCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorOpen, setErrorOpen] = useState(false);
   const [errorMessage, setErrorMessage] = useState('Ошибка! Проверьте данные.');
+
+  const handleTelegram = async () => {
+    setLoading(true);
+    try {
+      const config = await apiService.publicConfig();
+      if (!config.telegram_enabled) {
+        setErrorMessage('Вход через Telegram отключён. Используйте логин и пароль.');
+        setErrorOpen(true);
+        return;
+      }
+      if (!window.Telegram?.WebApp) {
+        await new Promise<void>((resolve, reject) => {
+          const script = document.createElement('script');
+          script.onload = () => resolve();
+          script.onerror = reject;
+          script.src = '/telegram-web-app.js';
+          document.head.appendChild(script);
+        });
+      }
+      const tg = window.Telegram?.WebApp;
+      if (!tg?.initData || !tg.initDataUnsafe?.user) throw new Error();
+      tg.ready();
+      tg.expand();
+      if (await apiService.telegramLogin(tg.initData)) {
+        onLoginSuccess();
+        return;
+      }
+      setInitData(tg.initData);
+      setTwaUser(tg.initDataUnsafe.user);
+      setUsername(tg.initDataUnsafe.user.username || '');
+    } catch {
+      setErrorMessage('Не удалось войти через Telegram. Используйте логин и пароль.');
+      setErrorOpen(true);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -89,8 +117,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       } else {
         setErrorOpen(true);
       }
-    } catch (err) {
-      console.error(err);
+    } catch {
       setErrorMessage('Ошибка соединения с сервером.');
       setErrorOpen(true);
     } finally {
@@ -99,7 +126,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   };
 
   return (
-    <Container maxWidth="xs" sx={{ height: '100vh', display: 'flex', alignItems: 'center' }}>
+    <Container maxWidth="xs" sx={{ minHeight: '100dvh', py: 2, display: 'flex', alignItems: 'center' }}>
       <Box
         component="form"
         onSubmit={handleSubmit}
@@ -214,6 +241,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           )}
         </Button>
 
+        <Typography component="a" href="/privacy" target="_blank" rel="noopener noreferrer" variant="body2" color="primary">
+          Обработка персональных данных
+        </Typography>
+        {!isTwaRegister && window.location.hash.includes('tgWebAppData=') && (
+          <Button onClick={handleTelegram} disabled={loading}>Войти через Telegram</Button>
+        )}
+        {isTwaRegister && (
+          <Button onClick={() => { setTwaUser(null); setInitData(''); setUsername(''); }}>
+            Войти по паролю
+          </Button>
+        )}
         {!isTwaRegister && (
           <Button
             variant="text"

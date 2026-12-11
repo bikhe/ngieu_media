@@ -51,6 +51,7 @@ MIDDLEWARE = [
     'django.middleware.csrf.CsrfViewMiddleware',
     'events.middleware.EnsureCsrfCookieMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'events.middleware.AccessAuditMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
     'django_prometheus.middleware.PrometheusAfterMiddleware',
@@ -175,16 +176,18 @@ REST_FRAMEWORK = {
 # Настройки жизни токенов (опционально)
 from datetime import timedelta
 SIMPLE_JWT = {
-    'ACCESS_TOKEN_LIFETIME': timedelta(days=1),
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=15),
     'REFRESH_TOKEN_LIFETIME': timedelta(days=30),
 }
 
 # JWT в httpOnly-cookie: токены недоступны JS, поэтому XSS не может их украсть.
 # Frontend ходит с withCredentials; для unsafe-методов отправляет X-CSRFToken.
 JWT_AUTH_COOKIE = True
-JWT_ACCESS_COOKIE = 'access'
-JWT_REFRESH_COOKIE = 'refresh'
 JWT_COOKIE_SECURE = os.getenv('JWT_COOKIE_SECURE', str(not DEBUG)).lower() in ('true', '1', 't')
+# Distinct host-only names avoid collisions with old domain-wide credentials.
+JWT_ACCESS_COOKIE = '__Host-access' if JWT_COOKIE_SECURE else 'access'
+JWT_REFRESH_COOKIE = '__Host-refresh' if JWT_COOKIE_SECURE else 'refresh'
+STREAM_COOKIE_PATH = '/api/updates/stream' if JWT_COOKIE_SECURE else '/'
 JWT_COOKIE_SAMESITE = os.getenv('JWT_COOKIE_SAMESITE', 'Lax')  # admin/mobile — поддомены одного сайта
 CSRF_COOKIE_HTTPONLY = False  # JS читает csrftoken и шлёт его в X-CSRFToken
 CSRF_COOKIE_SECURE = JWT_COOKIE_SECURE  # те же условия доставки, что и у auth-cookie
@@ -197,8 +200,14 @@ if COOKIE_DOMAIN.lower() in ('none', 'false', ''):
     COOKIE_DOMAIN = None
 
 CSRF_COOKIE_DOMAIN = COOKIE_DOMAIN
-SESSION_COOKIE_DOMAIN = COOKIE_DOMAIN
-JWT_COOKIE_DOMAIN = COOKIE_DOMAIN
+SESSION_COOKIE_SECURE = JWT_COOKIE_SECURE
+SESSION_COOKIE_DOMAIN = None
+JWT_COOKIE_DOMAIN = None
+
+# Only public contact details and an approved HTTPS policy may be exposed to the SPA.
+PRIVACY_POLICY_URL = os.getenv('PRIVACY_POLICY_URL', '').strip()
+PRIVACY_OPERATOR = os.getenv('PRIVACY_OPERATOR', '').strip()
+PRIVACY_CONTACT = os.getenv('PRIVACY_CONTACT', '').strip()
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
@@ -212,7 +221,7 @@ ENABLE_STRICT_DEADLINES = os.getenv('ENABLE_STRICT_DEADLINES', 'True').lower() i
 ENABLE_EQUIPMENT_BOOKING = os.getenv('ENABLE_EQUIPMENT_BOOKING', 'True').lower() in ('true', '1', 't')
 ENABLE_EVENT_CHAT = os.getenv('ENABLE_EVENT_CHAT', 'True').lower() in ('true', '1', 't')
 ENABLE_SKILL_LEVELS = os.getenv('ENABLE_SKILL_LEVELS', 'True').lower() in ('true', '1', 't')
-ENABLE_TELEGRAM_BOT = os.getenv('ENABLE_TELEGRAM_BOT', 'True').lower() in ('true', '1', 't')
+ENABLE_TELEGRAM_BOT = os.getenv('ENABLE_TELEGRAM_BOT', 'False').lower() in ('true', '1', 't')
 ENABLE_CSV_REPORTS = os.getenv('ENABLE_CSV_REPORTS', 'True').lower() in ('true', '1', 't')
 
 # Настройки Celery
@@ -222,3 +231,19 @@ CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TIMEZONE = TIME_ZONE
+
+# This is the delivery buffer, not the access audit or the underlying records.
+UPDATE_LOG_RETENTION_DAYS = int(os.getenv('UPDATE_LOG_RETENTION_DAYS', '0'))
+CELERY_BEAT_SCHEDULE = {
+    'expire-sessions-and-updates': {
+        'task': 'events.tasks.cleanup_update_logs',
+        'schedule': timedelta(hours=1),
+    },
+}
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'handlers': {'audit': {'class': 'logging.StreamHandler'}},
+    'loggers': {'events.audit': {'handlers': ['audit'], 'level': 'INFO', 'propagate': False}},
+}

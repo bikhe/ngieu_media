@@ -55,7 +55,6 @@ const UsersManagement = () => {
     first_name: '',
     last_name: '',
     role: 'ORGANIZER',
-    telegram_id: '',
     phone_number: '',
     can_approve_events: false,
     can_manage_warehouse: false,
@@ -149,7 +148,6 @@ const UsersManagement = () => {
         first_name: item.first_name || '',
         last_name: item.last_name || '',
         role: item.role || 'ORGANIZER',
-        telegram_id: item.telegram_id || '',
         phone_number: item.phone_number || '',
         can_approve_events: item.can_approve_events || false,
         can_manage_warehouse: item.can_manage_warehouse || false,
@@ -163,7 +161,6 @@ const UsersManagement = () => {
         first_name: '',
         last_name: '',
         role: 'ORGANIZER',
-        telegram_id: '',
         phone_number: '',
         can_approve_events: false,
         can_manage_warehouse: false,
@@ -436,13 +433,6 @@ const UsersManagement = () => {
             </Stack>
 
             <Stack direction="row" spacing={2}>
-              <TextField
-                fullWidth
-                label="Telegram ID"
-                value={form.telegram_id}
-                onChange={(e) => setForm({ ...form, telegram_id: e.target.value })}
-                helperText="Для уведомлений"
-              />
               <TextField
                 fullWidth
                 label="Телефон"
